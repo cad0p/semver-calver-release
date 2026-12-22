@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [calver-released]
+
+<!-- USER-EDITABLE SECTION START -->
+<!-- Add your curated release notes here. -->
+<!-- USER-EDITABLE SECTION END -->
+
+### 🚀 Features
+
+- Package-dir and tag-template, so one repository can release several packages (closes #174)
+
+### 🐛 Bug Fixes
+
+- *(release)* Keep the --include-path glob literal, so a package release works (closes #177)
+
+
 ## [1.2.7] - 2026-08-14
 
 <!-- USER-EDITABLE SECTION START -->
