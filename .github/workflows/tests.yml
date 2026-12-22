@@ -22,4 +22,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test tests/
+      # The glob, not 'tests/': node 22 reads a bare directory as a module path
+      # and answers MODULE_NOT_FOUND (measured on this PR's first run).
+      - run: node --test tests/*.test.mjs
