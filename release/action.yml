@@ -6,6 +6,18 @@ inputs:
     description: 'Skip tag and release, only update draft PR'
     required: false
     default: 'false'
+  # MONOREPO INPUTS (2026-12-22). A repository that ships several packages from
+  # one tree (pi-config's packages/*) tags and releases them one at a time:
+  # package-dir names the package, tag-template says what its tag looks like.
+  # Both defaults keep every single-package consumer byte-for-byte as it was.
+  package-dir:
+    description: 'Directory of the package to release, relative to the repository root (default: the root itself)'
+    required: false
+    default: '.'
+  tag-template:
+    description: 'Tag name template; {version} is replaced. For a monorepo package use "<package>@{version}"'
+    required: false
+    default: 'v{version}'
 
 outputs:
   version:
@@ -26,13 +38,26 @@ runs:
       id: changes
       shell: bash
       run: |
-        # Find the most recent non-floating tag (excludes v1, v1.0 — floating major/minor tags)
-        LAST_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sed -n '1p' || echo "")
+        DIR="${{ inputs.package-dir }}"
+        TEMPLATE="${{ inputs.tag-template }}"
+        # The literal each tag starts with, e.g. "v" or "bash-timeout@".
+        PREFIX="${TEMPLATE%%\{version\}*}"
+        PREFIX_RE=$(printf '%s' "$PREFIX" | sed 's/[][\\.*^$()+?{}|/]/\\&/g')
+        # Find the most recent non-floating tag of THIS package (excludes v1, v1.0 —
+        # floating major/minor tags — and, for a monorepo package, every sibling's).
+        LAST_TAG=$(git tag --sort=-v:refname | grep -E "^${PREFIX_RE}[0-9]+\.[0-9]+\.[0-9]+" | sed -n '1p' || echo "")
         echo "last_tag=$LAST_TAG" >> "$GITHUB_OUTPUT"
         if [ -z "$LAST_TAG" ]; then
           echo "has_changes=true" >> "$GITHUB_OUTPUT"
         else
-          CHANGED=$(git diff --name-only "$LAST_TAG" HEAD | grep -v -E '^(README\.md|CHANGELOG\.md|\.github/|docs/)' || true)
+          # Only this package's own files count: a sibling's commit is not a change
+          # to this package, and a doc-only edit is not a release (same exclusions
+          # as a single-package repo, applied relative to the package directory).
+          if [ "$DIR" = "." ]; then
+            CHANGED=$(git diff --name-only "$LAST_TAG" HEAD | grep -v -E '^(README\.md|CHANGELOG\.md|\.github/|docs/)' || true)
+          else
+            CHANGED=$(git diff --name-only "$LAST_TAG" HEAD -- "$DIR" | sed "s|^$DIR/||" | grep -v -E '^(README\.md|CHANGELOG\.md|LICENSE|\.gitignore|docs/)' || true)
+          fi
           if [ -n "$CHANGED" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
@@ -45,7 +70,10 @@ runs:
       if: steps.changes.outputs.has_changes == 'true'
       shell: bash
       run: |
-        CURRENT=$(jq -r '.version' package.json)
+        DIR="${{ inputs.package-dir }}"
+        TEMPLATE="${{ inputs.tag-template }}"
+        tag_of() { printf '%s' "${TEMPLATE//\{version\}/$1}"; }
+        CURRENT=$(jq -r '.version' "$DIR/package.json")
         BASE=$(echo "$CURRENT" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
         MAJOR=$(echo "$BASE" | cut -d. -f1)
         MINOR=$(echo "$BASE" | cut -d. -f2)
@@ -54,13 +82,13 @@ runs:
 
         BASE_VERSION="$MAJOR.$MINOR.$PATCH"
 
-        if ! git tag -l "v$BASE_VERSION" | grep -q .; then
+        if ! git tag -l "$(tag_of "$BASE_VERSION")" | grep -q .; then
           VERSION="$BASE_VERSION"
         else
           CANDIDATE="$BASE_VERSION-$TODAY"
-          if git tag -l "v$CANDIDATE.0" | grep -q .; then
+          if git tag -l "$(tag_of "$CANDIDATE.0")" | grep -q .; then
             SUFFIX=1
-            while git tag -l "v$CANDIDATE.$SUFFIX" | grep -q .; do
+            while git tag -l "$(tag_of "$CANDIDATE.$SUFFIX")" | grep -q .; do
               SUFFIX=$((SUFFIX + 1))
             done
             VERSION="$CANDIDATE.$SUFFIX"
@@ -87,9 +115,15 @@ runs:
       shell: bash
       run: |
         VERSION="${{ steps.version.outputs.version }}"
-        TAG="v$VERSION"
+        DIR="${{ inputs.package-dir }}"
+        TEMPLATE="${{ inputs.tag-template }}"
+        TAG="${TEMPLATE//\{version\}/$VERSION}"
         LAST_TAG="${{ steps.changes.outputs.last_tag }}"
         REPO="${{ github.repository }}"
+        # A monorepo package's notes are ITS commits: git-cliff filters by path,
+        # relative to the repository root (git-cliff.org/docs/usage/monorepos).
+        SCOPE=""
+        if [ "$DIR" != "." ]; then SCOPE="--include-path $DIR/**"; fi
 
         # Use repo's cliff.toml if present; otherwise fall back to the action's default
         if [ -f cliff.toml ]; then
@@ -104,9 +138,9 @@ runs:
 
         # Generate notes for this specific release
         if [ -n "$LAST_TAG" ]; then
-          git-cliff --config /tmp/cliff.toml "$LAST_TAG..HEAD" --strip header --output /tmp/notes.md
+          git-cliff --config /tmp/cliff.toml $SCOPE "$LAST_TAG..HEAD" --strip header --output /tmp/notes.md
         else
-          git-cliff --config /tmp/cliff.toml --strip header --output /tmp/notes.md
+          git-cliff --config /tmp/cliff.toml $SCOPE --strip header --output /tmp/notes.md
         fi
 
         echo "Notes generated:"
@@ -119,7 +153,9 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         VERSION="${{ steps.version.outputs.version }}"
-        TAG="v$VERSION"
+        DIR="${{ inputs.package-dir }}"
+        TEMPLATE="${{ inputs.tag-template }}"
+        TAG="${TEMPLATE//\{version\}/$VERSION}"
         IS_CALVER=$(echo "$VERSION" | grep -q '-' && echo "true" || echo "false")
 
         git tag "$TAG"
@@ -127,7 +163,9 @@ runs:
 
         # For base releases: update floating tags so consumers get stable versions
         # For calver: skip floating tags — consumers should pin to base releases
-        if [ "$IS_CALVER" != "true" ]; then
+        # For a monorepo package (a tag template that is not the default): no
+        # floating tags — "v1" cannot name one package of several.
+        if [ "$IS_CALVER" != "true" ] && [ "$TEMPLATE" = "v{version}" ]; then
           # Update floating major version tag
           MAJOR=$(echo "$VERSION" | grep -oE '^[0-9]+')
           git tag -f "v$MAJOR"
@@ -144,7 +182,8 @@ runs:
         #   (curated USER-EDITABLE highlights + structured git-cliff groups),
         #   falling back to per-release git-cliff notes if the section is missing
         # - calver releases: per-release git-cliff notes
-        if [ -f CHANGELOG.md ] && [ "$IS_CALVER" != "true" ]; then
+        CHANGELOG="$DIR/CHANGELOG.md"
+        if [ -f "$CHANGELOG" ] && [ "$IS_CALVER" != "true" ]; then
           awk -v v="$VERSION" '
             /^## \[/ {
               tok = $0
@@ -155,7 +194,7 @@ runs:
               else if (found) exit
             }
             found { print }
-          ' CHANGELOG.md > /tmp/release_section.md
+          ' "$CHANGELOG" > /tmp/release_section.md
           if [ -s /tmp/release_section.md ]; then
             NOTES_FILE="/tmp/release_section.md"
           else
@@ -187,6 +226,16 @@ runs:
       run: |
         VERSION="${{ steps.version.outputs.version }}"
         BASE_VERSION="${{ steps.version.outputs.base_version }}"
+
+        # A monorepo package gets its tag, its GitHub release (git-cliff notes,
+        # scoped to its own path) and its npm publish. The curated-changelog draft
+        # PR below stays a ROOT-package feature: its branch name, its CHANGELOG
+        # range and its heading rules are one repository's, and a per-package copy
+        # of that machinery is a second release process, not a tag format.
+        if [ "${{ inputs.package-dir }}" != "." ]; then
+          echo "::notice::package-dir is ${{ inputs.package-dir }}: no draft changelog PR for a package (root-only)"
+          exit 0
+        fi
 
         # Determine changelog range start and branch name from main's package.json
         # (source of truth for what's released — the draft accumulates since last release)
