@@ -12,6 +12,10 @@ All notable changes to this project will be documented in this file.
 
 - Package-dir and tag-template, so one repository can release several packages (closes #174)
 
+### 🐛 Bug Fixes
+
+- *(release)* Keep the --include-path glob literal, so a package release works (closes #177)
+
 
 ## [1.2.7] - 2026-08-14
 
