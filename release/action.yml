@@ -122,8 +122,16 @@ runs:
         REPO="${{ github.repository }}"
         # A monorepo package's notes are ITS commits: git-cliff filters by path,
         # relative to the repository root (git-cliff.org/docs/usage/monorepos).
-        SCOPE=""
-        if [ "$DIR" != "." ]; then SCOPE="--include-path $DIR/**"; fi
+        # AN ARRAY, NOT A STRING, AND THE GLOB IN QUOTES. As a string the value
+        # was word-split and then pathname-expanded TWICE — once when it was
+        # assigned, once when $SCOPE was spelled without quotes — so in a real
+        # checkout git-cliff was handed every file of the package as a positional
+        # argument and died with "error: unexpected argument
+        # 'packages/<pkg>/README.md' found". Every package leg of pi-config's first
+        # trusted-publishing run failed on it (cad0p/pi-config#169, run
+        # 51151622875). The test that pins it is tests/release-notes-scope.test.mjs.
+        SCOPE=()
+        if [ "$DIR" != "." ]; then SCOPE=(--include-path "$DIR/**"); fi
 
         # Use repo's cliff.toml if present; otherwise fall back to the action's default
         if [ -f cliff.toml ]; then
@@ -138,9 +146,9 @@ runs:
 
         # Generate notes for this specific release
         if [ -n "$LAST_TAG" ]; then
-          git-cliff --config /tmp/cliff.toml $SCOPE "$LAST_TAG..HEAD" --strip header --output /tmp/notes.md
+          git-cliff --config /tmp/cliff.toml "${SCOPE[@]}" "$LAST_TAG..HEAD" --strip header --output /tmp/notes.md
         else
-          git-cliff --config /tmp/cliff.toml $SCOPE --strip header --output /tmp/notes.md
+          git-cliff --config /tmp/cliff.toml "${SCOPE[@]}" --strip header --output /tmp/notes.md
         fi
 
         echo "Notes generated:"

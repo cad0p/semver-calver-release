@@ -1,0 +1,27 @@
+name: Tests
+
+# The release flags that a consumer's workflow depends on are shell, and the shell
+# is not read by any other check: the first test here is the one that would have
+# caught the --include-path bug that failed cad0p/pi-config#169 (run 51151622875)
+# before it reached a consumer.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: release notes scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The glob, not 'tests/': node 22 reads a bare directory as a module path
+      # and answers MODULE_NOT_FOUND (measured on this PR's first run).
+      - run: node --test tests/*.test.mjs
