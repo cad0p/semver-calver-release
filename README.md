@@ -93,6 +93,36 @@ You can:
 
 **Note:** Auto-creating PRs requires enabling "Allow GitHub Actions to create and approve pull requests" in your repo settings (Settings → Actions → General). Without this, the branch is still maintained automatically — you'll just need to create the PR manually.
 
+## Monorepos: one package per tag
+
+A repository that ships several packages from one tree releases them one at a time. Two inputs do it, and both default to today's behaviour, so a single-package consumer passes nothing:
+
+| input | action | default | example |
+| --- | --- | --- | --- |
+| `package-dir` | `release`, `npm-publish` | `.` (the repository root) | `packages/bash-timeout` |
+| `tag-template` | `release` | `v{version}` | `bash-timeout@{version}` |
+
+```yaml
+- id: release
+  uses: cad0p/semver-calver-release/release@v1
+  with:
+    package-dir: packages/bash-timeout
+    tag-template: bash-timeout@{version}
+- uses: cad0p/semver-calver-release/npm-publish@v1
+  with:
+    tag: bash-timeout@${{ steps.release.outputs.version }}
+    package-dir: packages/bash-timeout
+```
+
+What changes for a package (`package-dir` other than `.`), and nothing else:
+
+- **Change detection is the package's own.** The last tag is the newest one matching the template's prefix, and the diff is scoped to `package-dir`, with the same doc-only exclusions applied relative to it. A sibling package's commit is not a change here, so `has_changes: false` and nothing is published.
+- **The version comes from the package's `package.json`**, and the same-day CalVer suffix counts the package's own tags (`bash-timeout@0.2.0` then `bash-timeout@0.2.0-20261222.0`).
+- **The release notes are the package's commits**: git-cliff is given `--include-path <package-dir>/**`.
+- **No floating tags** (`v1`, `v1.x`) and **no draft changelog PR** for a package: a floating major tag cannot name one package of several, and the draft-PR machinery (branch naming, CHANGELOG range, heading rules) is one repository's. Each package then gets: its tag, its GitHub release with git-cliff notes, its npm publish. A package that wants a curated CHANGELOG keeps it in its own directory — `<package-dir>/CHANGELOG.md` is read for a base release's notes.
+
+Single-package repositories are unchanged by all of this: with the default inputs the steps run the same commands on the same paths (measured: the deciding steps of the previous and the current action, run over the same scratch history, decide identically in five scenarios).
+
 ## Customizing changelog format
 
 The release action uses [git-cliff](https://git-cliff.org) to generate changelogs. It looks for a `cliff.toml` in your repo root and falls back to a [sensible default](release/cliff.toml) shipped with the action.

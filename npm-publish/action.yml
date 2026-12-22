@@ -6,6 +6,14 @@ inputs:
     description: 'Git tag to publish (e.g. v1.0.0 or v1.0.0-20260429.0)'
     required: false
     default: ''
+  # MONOREPO (2026-12-22): the package this tag belongs to, when it is not the
+  # repository root. The version is read off the tag after the last "@", so a
+  # "<package>@1.2.3-20261222.0" tag publishes 1.2.3-20261222.0 from that
+  # directory. Both defaults keep a single-package consumer byte-for-byte.
+  package-dir:
+    description: 'Directory of the package to publish, relative to the repository root (default: the root itself)'
+    required: false
+    default: '.'
 
 runs:
   using: 'composite'
@@ -22,11 +30,15 @@ runs:
       shell: bash
       run: |
         TAG="${{ inputs.tag || github.event.release.tag_name }}"
-        VERSION="${TAG#v}"
+        DIR="${{ inputs.package-dir }}"
+        # "v1.2.3" and "some-package@1.2.3" both name their version after the
+        # last "@"; only a package tag carries one.
+        VERSION="${TAG##*@}"
+        VERSION="${VERSION#v}"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "Publishing version: $VERSION"
-        jq --indent 2 --arg v "$VERSION" '.version = $v' package.json > package.json.tmp
-        mv package.json.tmp package.json
+        echo "Publishing version: $VERSION from $DIR"
+        jq --indent 2 --arg v "$VERSION" '.version = $v' "$DIR/package.json" > "$DIR/package.json.tmp"
+        mv "$DIR/package.json.tmp" "$DIR/package.json"
 
     - uses: pnpm/action-setup@v6
       with:
@@ -37,12 +49,14 @@ runs:
 
     - run: npm install
       shell: bash
+      working-directory: ${{ inputs.package-dir }}
 
     - name: Publish to npm
       shell: bash
       run: |
         VERSION="${{ steps.version.outputs.version }}"
-        PACKAGE=$(jq -r '.name' package.json)
+        DIR="${{ inputs.package-dir }}"
+        PACKAGE=$(jq -r '.name' "$DIR/package.json")
 
         if npm view "$PACKAGE@$VERSION" version &>/dev/null; then
           echo "::notice::Version $VERSION already published to npm, skipping"
@@ -66,6 +80,7 @@ runs:
           fi
         fi
 
+        cd "$DIR"
         if echo "$VERSION" | grep -q '-'; then
           npm publish --access public --tag next
         else
